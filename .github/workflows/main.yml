@@ -1,0 +1,70 @@
+name: Mirror Multiple Docker Images to GHCR
+
+on:
+  workflow_dispatch:
+    inputs:
+      images:
+        description: '镜像列表，格式：源镜像1|目标镜像1,源镜像2|目标镜像2,...'
+        required: true
+        default: 'uncleluo/mous:latest|onesap,ygkkk/argosb:latest|oneargosb'
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v3
+
+      - name: Login to GHCR
+        run: echo "${{ secrets.GHCR_TOKEN }}" | docker login ghcr.io -u chiyuelao --password-stdin
+
+      - name: Mirror images
+        run: |
+          echo "开始处理镜像列表..."
+          IFS=',' read -ra PAIRS <<< "${{ github.event.inputs.images }}"
+          for PAIR in "${PAIRS[@]}"; do
+            SOURCE=$(echo $PAIR | cut -d'|' -f1)
+            TARGET_NAME=$(echo $PAIR | cut -d'|' -f2)
+            DATE_TAG=$(date +%Y%m%d%H%M)
+            HIST_TARGET=ghcr.io/chiyuelao/$TARGET_NAME:$DATE_TAG
+            LATEST_TARGET=ghcr.io/chiyuelao/$TARGET_NAME:latest
+
+            echo "处理 $SOURCE -> $HIST_TARGET / $LATEST_TARGET"
+
+            # 拉取源镜像
+            docker pull $SOURCE
+
+            # 检测更新
+            if docker pull $LATEST_TARGET 2>/dev/null; then
+              LATEST_DIGEST=$(docker inspect --format='{{index .RepoDigests 0}}' $LATEST_TARGET | cut -d'@' -f2)
+              SOURCE_DIGEST=$(docker inspect --format='{{index .RepoDigests 0}}' $SOURCE 2>/dev/null || echo "")
+              if [ "$LATEST_DIGEST" == "$SOURCE_DIGEST" ]; then
+                echo "镜像 $TARGET_NAME 无更新，跳过 push"
+                continue
+              fi
+            fi
+
+            # 打标签并推送
+            docker tag $SOURCE $HIST_TARGET
+            docker tag $SOURCE $LATEST_TARGET
+            docker push $HIST_TARGET
+            docker push $LATEST_TARGET
+            echo "镜像 $TARGET_NAME 推送完成"
+
+            # 保留最近 3 个历史版本
+            echo "开始清理旧版本（只保留最近 3 个）"
+            # 获取所有历史版本，不包括 latest
+            HIST_TAGS=$(gh api -H "Accept: application/vnd.github.v3+json" \
+              /users/chiyuelao/packages/container/$TARGET_NAME/versions | \
+              jq -r '.[].metadata.container.tags[]' | grep -v latest | sort -r)
+            
+            COUNT=0
+            for TAG in $HIST_TAGS; do
+              COUNT=$((COUNT+1))
+              if [ $COUNT -gt 3 ]; then
+                echo "删除旧版本: $TAG"
+                gh api -X DELETE -H "Accept: application/vnd.github.v3+json" \
+                  /users/chiyuelao/packages/container/$TARGET_NAME/versions/$TAG
+              fi
+            done
+          done
