@@ -1,6 +1,8 @@
 name: Mirror Multiple Docker Images to GHCR
 
 on:
+  schedule:
+    - cron: '0 0 */7 * *'   # 每 7 天 UTC 0 点执行一次
   workflow_dispatch:
     inputs:
       images:
